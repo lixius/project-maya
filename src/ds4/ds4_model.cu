@@ -25044,7 +25044,6 @@ struct Model::Impl {
     // fill - disarms graphs for the run with one line on stderr, and the window runs as it always did.  The same
     // kernels in the same order with the same values: the outputs are the eager path's, bit for bit.
     bool graphs_step = false;   // (MAYA_DS4_GRAPHS: this window is a decode step's - step() / verify() - not a prompt's)
-#if !defined(MAYA_USE_HIP)
     // (the tensor-parallel form: every member's thread captures its own device's stream - the members' graphs
     //  independent, their hand-offs and all-reduces flag spins the kernels resolve at execution, host-mapped
     //  sequences the fill re-feeds - so a bucket holds one memory a device that ran the window)
@@ -25095,15 +25094,11 @@ struct Model::Impl {
                          //  and the recap's audit reference; no graph of it anywhere)
 
     static bool graphs_env() {
-#if defined(MAYA_USE_HIP)
-        return false;   // (hipGraph untested here; the hooks journal on HIP as on CUDA, the model half stays off)
-#else
         static const bool on = [] {
             const char* v = ds4_env("MAYA_DS4_GRAPHS");
             return v != nullptr && std::atoi(v) != 0;
         }();
         return on;
-#endif
     }
     // (MAYA_DS4_GRAPHS_DEBUG=1: the match's and the fill's findings on stderr - a bring-up tool, off otherwise)
     static bool graphs_debug() {
@@ -25209,6 +25204,13 @@ struct Model::Impl {
     // sink, a mailbox ring slot) except the provably-identical pairs (two ratio-1 indexers' picks at the same
     // position take the same new values), and the first-window shapes the bucket waits out cover the rest
     static const char* kernel_name(const void* stub) {   // (the debug's findings, named)
+#if defined(MAYA_USE_HIP)
+#if !defined(_WIN32)
+        Dl_info info{};
+        if (stub != nullptr && dladdr(stub, &info) != 0 && info.dli_sname != nullptr) return info.dli_sname;
+#endif
+        return "?";
+#else
         using NameFn = int (*)(const char**, const void*);
         static NameFn kname = [] {
 #if defined(_WIN32)
@@ -25226,6 +25228,7 @@ struct Model::Impl {
         if (cudaGetKernel(&kf, stub) != cudaSuccess || kf == nullptr) return unknown;
         kname(&nm, kf);
         return nm;
+#endif
     }
     bool graphs_refill(GraphMem& m, const graphs::Journal& src) {
         if (src.bad || src.e.size() != m.cap.size()) {
@@ -25962,12 +25965,6 @@ struct Model::Impl {
             disarm("a shape that keeps leaving its buckets");
         return true;
     }
-#else
-    bool graphs_on = false, graphs_armed = false;
-    bool graphs_want(int64_t, int) { return false; }   // (HIP: no graphs this cut, the hooks stay inert)
-    void graphs_arm(bool) {}
-    bool graphs_run(int64_t, int, std::string&) { return false; }
-#endif  // !MAYA_USE_HIP
 
     // threads: each device's thread enqueues its layers (a group's members each their share) at once, the
     // devices waiting on each other through host-mapped flags (the window's seq)
@@ -28761,11 +28758,7 @@ bool Model::slot_load(const uint8_t* data, size_t bytes, int64_t n_pos, std::str
 std::string Model::slot_identity() const { return p_->slot_identity(); }
 void Model::graphs_arm(bool on) { p_->graphs_arm(on); }
 unsigned Model::graphs_windows() const {
-#if !defined(MAYA_USE_HIP)
     return p_->graphs_launched;
-#else
-    return 0;
-#endif
 }
 void Model::save_profile() const { p_->save_profile(); }
 const Stats& Model::stats() const { return p_->st; }
