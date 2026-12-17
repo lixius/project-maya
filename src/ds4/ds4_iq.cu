@@ -1748,7 +1748,7 @@ __global__ void __launch_bounds__(kThreads) mv_heads_kernel(const MvJob b0, size
         }
 }
 
-#if !defined(MAYA_USE_HIP)
+#if !defined(MAYA_HIP_WAVE64)
 // Q8_0 GEMVs with the activations in registers (mv_reg; MAYA_IQ_MV_REG=0: mv_kernel / mv_heads_kernel, as before).
 // mv_kernel gives a row a warp, and every row's lanes read the activations again - each column's 32 int8 values and
 // their scale for each of the lane's sub-blocks: as many load instructions as the weights take for one column, three
@@ -2610,9 +2610,13 @@ static bool mv56() {
     static const bool on = !(std::getenv("MAYA_IQ_MV56") && std::getenv("MAYA_IQ_MV56")[0] == '0');
     return on;
 }
-#if !defined(MAYA_USE_HIP)
+#if !defined(MAYA_HIP_WAVE64)
 static bool mv_reg_on() {
+#if defined(MAYA_USE_HIP)
+    static const bool on = std::getenv("MAYA_IQ_MV_REG") != nullptr && std::getenv("MAYA_IQ_MV_REG")[0] == '1';
+#else
     static const bool on = !(std::getenv("MAYA_IQ_MV_REG") && std::getenv("MAYA_IQ_MV_REG")[0] == '0');
+#endif
     return on;
 }
 // (the columns from which mv_reg is taken: a single column's GEMV waits on its weights, not on its activations - a
@@ -2709,7 +2713,7 @@ static bool mv_heads_reg_launch(const MvJob& b, int H, size_t ws, size_t xs, siz
 template <int T>
 void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s, bool wide = false) {
     const dim3 grid((unsigned) ((max_n + kWarps - 1) / kWarps), (unsigned) nj);
-#if !defined(MAYA_USE_HIP)
+#if !defined(MAYA_HIP_WAVE64)
     if constexpr (T == kQ8_0)
         if (wide && mv_reg_on() && max_c <= 8 && max_c >= mv_reg_min()) {
             int max_k = 0;
@@ -2926,7 +2930,7 @@ void mv_heads_nc(const MvJob& b, int H, size_t ws, size_t xs, size_t ds, size_t 
         if (nsb <= 16 && b.n % 2 == 0 && mv_rows()) return mv_heads_rows_nc<T, 2>(b, H, ws, xs, ds, ys, s);
     }
     const dim3 grid((unsigned) ((b.n + kWarps - 1) / kWarps), (unsigned) H);
-#if !defined(MAYA_USE_HIP)
+#if !defined(MAYA_HIP_WAVE64)
     if constexpr (T == kQ8_0)
         if (wide && mv_reg_on() && b.ncol <= 8 && b.ncol >= mv_reg_min()) {
             if (b.k <= 1024 && mv_heads_reg_launch<1>(b, H, ws, xs, ds, ys, s)) return;
