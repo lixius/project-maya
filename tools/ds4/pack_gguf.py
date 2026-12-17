@@ -365,6 +365,11 @@ def split_ple(g: Gguf, kv: dict):
         return
     name, typ, dims, off = ple[0]
     layers, rows = kv.get("%s.engram.layers" % a, []), kv.get("%s.engram.num_embeddings" % a, [])
+    if not rows and layers:
+        primes = kv.get("%s.engram.primes" % a, [])
+        if primes and len(primes) % len(layers) == 0:
+            per_l = len(primes) // len(layers)
+            rows = [sum(primes[i * per_l : (i + 1) * per_l]) for i in range(len(layers))]
     if len(dims) != 2 or typ not in TYPES or len(rows) != len(layers) or sum(rows) != dims[1]:
         raise SystemExit("%s: %s %s does not split in the Engram layers %s of %s rows" % (g.path.name, name, dims, layers,
                                                                                          rows))
