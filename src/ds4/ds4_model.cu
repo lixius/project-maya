@@ -10040,6 +10040,7 @@ struct Model::Impl {
         std::vector<int> first(L.size(), -1);
         copy_spare.assign(L.size(), -1);
         cs_free.assign(L.size(), -1);
+        std::array<std::vector<std::pair<void*, size_t>>, kMaxNH> node_touch{};
         for (Layer& l : L) {
             l.ram.assign((size_t) l.n_exp, -1);
             const int ns = n_copy[(size_t) l.il] + (n_copy[(size_t) l.il] > 0 ? spare_of(l) + (copy_swap ? 1 : 0) : 0);
@@ -10061,6 +10062,8 @@ struct Model::Impl {
                 if (ok) {
                     ram_chunks.push_back(base[(size_t) X]);
                     ram_chunk_bytes.push_back(got);
+                    if (NH > 1 && base[(size_t) X] != nullptr)
+                        node_touch[(size_t) X].emplace_back(base[(size_t) X], got);
                 }
             }
             if (!ok) {
@@ -10078,6 +10081,35 @@ struct Model::Impl {
             }
             if (spare_of(l)) copy_spare[(size_t) l.il] = first[(size_t) l.il] + n_copy[(size_t) l.il];
             if (copy_swap) cs_free[(size_t) l.il] = first[(size_t) l.il] + n_copy[(size_t) l.il] + spare_of(l);
+        }
+        // Container-safe NUMA locality: even when SYS_mbind fails (EPERM under Docker/K8s seccomp),
+        // first-touching each node arena from threads pinned to that node via sched_setaffinity guarantees
+        // local NUMA allocation under Linux MPOL_DEFAULT. Disable with DS4_NUMA_FIRST_TOUCH=0.
+        const bool numa_ft = [] {
+            const char* v = std::getenv("DS4_NUMA_FIRST_TOUCH");
+            return v == nullptr || std::atoi(v) != 0;
+        }();
+        if (numa_ft && NH > 1 && !core_threads.empty()) {
+            const double tt0 = now_ms();
+            std::vector<std::thread> tth;
+            for (int X = 0; X < NH; ++X) {
+                if (node_touch[(size_t) X].empty()) continue;
+                const auto& ncores = core_threads[(size_t) X % core_threads.size()];
+                if (ncores.empty()) continue;
+                const int nt = std::max(1, std::min(8, (int) ncores.size()));
+                auto next_i = std::make_shared<std::atomic<size_t>>(0);
+                for (int k = 0; k < nt; ++k) {
+                    const int cpu = ncores[(size_t) k].cpus[0];
+                    tth.emplace_back([&, X, cpu, next_i] {
+                        os::pin_self(cpu);
+                        for (size_t idx; (idx = next_i->fetch_add(1)) < node_touch[(size_t) X].size();)
+                            os::populate_fresh(node_touch[(size_t) X][idx].first, node_touch[(size_t) X][idx].second);
+                    });
+                }
+            }
+            for (auto& t : tth) t.join();
+            std::fprintf(stderr, "ds4: NUMA first-touch populated %d nodes locally in %.2f s (DS4_NUMA_FIRST_TOUCH=0: off)\n",
+                         NH, (now_ms() - tt0) / 1000.0);
         }
         struct Job {
             int layer, e, slot;
